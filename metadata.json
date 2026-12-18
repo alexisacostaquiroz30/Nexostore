@@ -1,0 +1,6 @@
+{
+  "name": "EncargoPro — Control de Ventas y Fiados",
+  "description": "Aplicación privada para gestionar ventas por encargo de zapatillas, relojes y accesorios en Colombia: fiados y abonos, ganancia real, clientes, proveedores, gastos y comprobantes para WhatsApp.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
