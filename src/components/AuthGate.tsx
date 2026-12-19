@@ -247,7 +247,7 @@ export function AuthGate({ user, onVerifiedRefresh }: AuthGateProps) {
       </aside>
 
       {/* Right Auth Form */}
-      <main className="lg:col-span-7 flex items-center justify-center p-6 sm:p-10">
+      <main className="lg:col-span-7 flex items-center justify-center p-6 pb-20 sm:p-10">
         <div className="w-full max-w-md">
           <div className="lg:hidden mb-6 flex items-center gap-3 bg-[#050507] rounded-xl px-4 py-3">
             <BrandLogo className="w-11 h-11" alt={BRAND_NAME} />

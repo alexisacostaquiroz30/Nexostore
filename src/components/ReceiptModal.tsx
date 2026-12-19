@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Copy, Download, MessageCircle, Printer, X } from 'lucide-react';
+import { jsPDF } from 'jspdf';
+import { Check, Copy, Download, FileText, MessageCircle, X } from 'lucide-react';
 import { Payment, Sale, UserProfile } from '../types';
 import { fetchSalePayments } from '../lib/store';
 import {
@@ -34,10 +35,82 @@ function loadImage(src: string): Promise<HTMLImageElement | null> {
   });
 }
 
-async function downloadReceiptPng(sale: Sale, payments: Payment[], profile: UserProfile) {
+async function getCircularLogoDataUrl(size = 256): Promise<string | null> {
+  const logo = await loadImage(BRAND_LOGO_URL);
+  if (!logo) return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  // Match obsidian header background behind circle for crisp PDF antialiasing
+  ctx.fillStyle = '#050507';
+  ctx.fillRect(0, 0, size, size);
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(size / 2, size / 2, size / 2 - 2, 0, Math.PI * 2);
+  ctx.closePath();
+  ctx.clip();
+  ctx.drawImage(logo, 0, 0, size, size);
+  ctx.restore();
+
+  return canvas.toDataURL('image/png');
+}
+
+function safeClientSlug(name: string): string {
+  return name.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 24) || 'cliente';
+}
+
+function downloadBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.rel = 'noopener';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+async function shareOrDownloadBlob(
+  blob: Blob,
+  filename: string,
+  title: string,
+  preferShare: boolean
+): Promise<'shared' | 'downloaded'> {
+  if (preferShare && typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+    try {
+      const file = new File([blob], filename, { type: blob.type });
+      if (typeof navigator.canShare !== 'function' || navigator.canShare({ files: [file] })) {
+        await navigator.share({
+          files: [file],
+          title,
+        });
+        return 'shared';
+      }
+    } catch (err: unknown) {
+      // User dismissed share sheet — do not trigger duplicate download
+      if (err instanceof Error && err.name === 'AbortError') {
+        return 'shared';
+      }
+      // Fall through to normal download on share API failure
+    }
+  }
+  downloadBlob(blob, filename);
+  return 'downloaded';
+}
+
+async function buildReceiptPngBlob(
+  sale: Sale,
+  payments: Payment[],
+  profile: UserProfile
+): Promise<Blob | null> {
   const cur = profile.currency || 'COP';
   const width = 760;
-  const headerH = 220;
+  const headerH = 224;
   const paymentRows = payments.length;
   const baseBodyH = 420 + (sale.details ? 42 : 0);
   const paymentsH = paymentRows > 0 ? 58 + paymentRows * 36 : 0;
@@ -48,17 +121,14 @@ async function downloadReceiptPng(sale: Sale, payments: Payment[], profile: User
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext('2d');
-  if (!ctx) return;
+  if (!ctx) return null;
 
-  // Background
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, width, height);
 
-  // Obsidian header matching logo
   ctx.fillStyle = '#050507';
   ctx.fillRect(0, 0, width, headerH);
 
-  // Violet accent stripe below header
   const grad = ctx.createLinearGradient(0, 0, width, 0);
   grad.addColorStop(0, '#5b21b6');
   grad.addColorStop(0.5, '#7c3aed');
@@ -66,7 +136,6 @@ async function downloadReceiptPng(sale: Sale, payments: Payment[], profile: User
   ctx.fillStyle = grad;
   ctx.fillRect(0, headerH - 6, width, 6);
 
-  // Logo image (circular clip)
   const logo = await loadImage(BRAND_LOGO_URL);
   if (logo) {
     const size = 128;
@@ -93,7 +162,6 @@ async function downloadReceiptPng(sale: Sale, payments: Payment[], profile: User
     : BRAND_SLOGAN;
   ctx.fillText(sub, width / 2, 200);
 
-  // Body
   let y = headerH + 46;
   const padX = 56;
   const rightX = width - padX;
@@ -139,7 +207,6 @@ async function downloadReceiptPng(sale: Sale, payments: Payment[], profile: User
     true
   );
 
-  // Totals box
   y += 32;
   ctx.fillStyle = '#f4f4f6';
   ctx.fillRect(padX, y, width - padX * 2, 160);
@@ -196,7 +263,11 @@ async function downloadReceiptPng(sale: Sale, payments: Payment[], profile: User
       ctx.textAlign = 'left';
       ctx.fillStyle = '#52525b';
       ctx.font = '500 15px "DM Sans", system-ui, sans-serif';
-      ctx.fillText(`${formatDateShort(p.paymentDate)}  ·  ${PAYMENT_METHOD_LABELS[p.method]}`, padX, y);
+      ctx.fillText(
+        `${formatDateShort(p.paymentDate)}  ·  ${PAYMENT_METHOD_LABELS[p.method]}`,
+        padX,
+        y
+      );
       ctx.textAlign = 'right';
       ctx.fillStyle = '#09090b';
       ctx.font = '600 15px "JetBrains Mono", monospace';
@@ -204,30 +275,184 @@ async function downloadReceiptPng(sale: Sale, payments: Payment[], profile: User
     }
   }
 
-  // Footer
   ctx.textAlign = 'center';
   ctx.fillStyle = '#71717a';
   ctx.font = '500 14px "DM Sans", system-ui, sans-serif';
   const footerText = profile.receiptFooter || `${BRAND_SLOGAN} · Gracias por tu compra.`;
   ctx.fillText(footerText.slice(0, 72), width / 2, height - 38);
 
-  const link = document.createElement('a');
-  const safeClient = sale.clientName.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 24) || 'cliente';
-  link.download = `comprobante_nexo_${safeClient}_${sale.saleDate}.png`;
-  link.href = canvas.toDataURL('image/png');
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
+  return new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+}
+
+async function buildReceiptPdfBlob(
+  sale: Sale,
+  payments: Payment[],
+  profile: UserProfile
+): Promise<Blob> {
+  const cur = profile.currency || 'COP';
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a5' });
+  const pageW = doc.internal.pageSize.getWidth(); // 148mm
+  const pageH = doc.internal.pageSize.getHeight(); // 210mm
+  const padX = 14;
+  const rightX = pageW - padX;
+
+  // Obsidian header
+  const headerH = 52;
+  doc.setFillColor(5, 5, 7);
+  doc.rect(0, 0, pageW, headerH, 'F');
+
+  // Violet accent stripe
+  doc.setFillColor(124, 58, 237);
+  doc.rect(0, headerH - 2, pageW, 2, 'F');
+
+  // Logo
+  const logoData = await getCircularLogoDataUrl(256);
+  if (logoData) {
+    const logoSize = 26;
+    doc.addImage(logoData, 'PNG', pageW / 2 - logoSize / 2, 6, logoSize, logoSize);
+  }
+
+  // Brand name & slogan
+  doc.setTextColor(255, 255, 255);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(14);
+  doc.text(getDisplayBusinessName(profile.businessName), pageW / 2, 39, { align: 'center' });
+
+  doc.setTextColor(196, 181, 253);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  const sub = profile.businessPhone
+    ? `${BRAND_SLOGAN}  ·  ${profile.businessPhone}`
+    : BRAND_SLOGAN;
+  doc.text(sub, pageW / 2, 44.5, { align: 'center' });
+
+  // Sub-header row
+  let y = headerH + 10;
+  doc.setTextColor(113, 113, 122);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8);
+  doc.text('COMPROBANTE DE PEDIDO', padX, y);
+  doc.setFont('helvetica', 'normal');
+  doc.text(formatDateShort(sale.saleDate), rightX, y, { align: 'right' });
+
+  y += 3.5;
+  doc.setDrawColor(228, 228, 231);
+  doc.setLineWidth(0.3);
+  doc.line(padX, y, rightX, y);
+
+  // Detail rows with graceful text wrapping
+  const drawRow = (label: string, value: string, rgb: [number, number, number] = [9, 9, 11], bold = false) => {
+    y += 7.5;
+    doc.setTextColor(82, 82, 91);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9.5);
+    doc.text(label, padX, y);
+
+    doc.setTextColor(rgb[0], rgb[1], rgb[2]);
+    doc.setFont('helvetica', bold ? 'bold' : 'normal');
+    const wrapped = doc.splitTextToSize(value, pageW - padX * 2 - 34) as string[];
+    doc.text(wrapped, rightX, y, { align: 'right' });
+    if (wrapped.length > 1) {
+      y += (wrapped.length - 1) * 4.5;
+    }
+  };
+
+  drawRow('Cliente', sale.clientName, [9, 9, 11], true);
+  drawRow('Producto', sale.productName, [9, 9, 11], true);
+  drawRow('Categoría', SALE_CATEGORY_LABELS[sale.category]);
+  if (sale.details) {
+    drawRow('Detalles', sale.details);
+  }
+  drawRow(
+    'Estado',
+    sale.status === 'entregado' ? 'Entregado' : 'Pendiente',
+    sale.status === 'entregado' ? [21, 128, 61] : [180, 83, 9],
+    true
+  );
+
+  // Totals box
+  y += 8;
+  const boxH = 34;
+  doc.setFillColor(244, 244, 246);
+  doc.setDrawColor(228, 228, 231);
+  doc.roundedRect(padX, y, pageW - padX * 2, boxH, 2.5, 2.5, 'FD');
+
+  doc.setFontSize(9.5);
+  doc.setFont('helvetica', 'normal');
+  doc.setTextColor(82, 82, 91);
+  doc.text('Total del pedido', padX + 5, y + 8.5);
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(9, 9, 11);
+  doc.text(formatMoney(sale.salePrice, cur), rightX - 5, y + 8.5, { align: 'right' });
+
+  doc.setFont('helvetica', 'normal');
+  doc.setTextColor(82, 82, 91);
+  doc.text('Pagado / abonado', padX + 5, y + 16.5);
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(21, 128, 61);
+  doc.text(formatMoney(sale.amountPaid, cur), rightX - 5, y + 16.5, { align: 'right' });
+
+  doc.setDrawColor(212, 212, 216);
+  doc.line(padX + 5, y + 21, rightX - 5, y + 21);
+
+  doc.setFontSize(10.5);
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(9, 9, 11);
+  doc.text('Saldo pendiente', padX + 5, y + 28.5);
+  if (sale.balanceDue > 0) {
+    doc.setTextColor(180, 83, 9);
+  } else {
+    doc.setTextColor(21, 128, 61);
+  }
+  doc.text(formatMoney(sale.balanceDue, cur), rightX - 5, y + 28.5, { align: 'right' });
+
+  y += boxH;
+
+  // Payments list (up to remaining page space)
+  if (payments.length > 0) {
+    y += 10;
+    doc.setTextColor(9, 9, 11);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9);
+    doc.text('Historial de abonos', padX, y);
+
+    doc.setFontSize(8.5);
+    for (const p of payments) {
+      if (y > pageH - 28) {
+        doc.addPage();
+        y = 18;
+      }
+      y += 6.5;
+      doc.setFont('helvetica', 'normal');
+      doc.setTextColor(82, 82, 91);
+      doc.text(`${formatDateShort(p.paymentDate)}  ·  ${PAYMENT_METHOD_LABELS[p.method]}`, padX, y);
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(9, 9, 11);
+      doc.text(formatMoney(p.amount, cur), rightX, y, { align: 'right' });
+    }
+  }
+
+  // Footer
+  const footerText = profile.receiptFooter || `${BRAND_SLOGAN} · Gracias por tu compra.`;
+  doc.setTextColor(113, 113, 122);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  const footerLines = doc.splitTextToSize(footerText, pageW - padX * 2) as string[];
+  doc.text(footerLines, pageW / 2, pageH - 12, { align: 'center' });
+
+  return doc.output('blob');
 }
 
 export function ReceiptModal({ open, uid, sale, profile, onClose }: ReceiptModalProps) {
   const [payments, setPayments] = useState<Payment[]>([]);
   const [copied, setCopied] = useState(false);
-  const [downloading, setDownloading] = useState(false);
+  const [busyAction, setBusyAction] = useState<'pdf' | 'png' | null>(null);
+  const [feedback, setFeedback] = useState('');
 
   useEffect(() => {
     if (!open || !sale) return;
     setCopied(false);
+    setFeedback('');
     fetchSalePayments(uid, sale.id)
       .then(setPayments)
       .catch(() => setPayments([]));
@@ -238,23 +463,66 @@ export function ReceiptModal({ open, uid, sale, profile, onClose }: ReceiptModal
   const cur = profile.currency || 'COP';
   const message = buildReceiptMessage(sale, payments, profile);
   const waUrl = buildWhatsAppUrl(sale.clientPhone, message);
+  const baseFilename = `comprobante_nexo_${safeClientSlug(sale.clientName)}_${sale.saleDate}`;
 
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(message);
       setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      setFeedback('');
+      window.setTimeout(() => setCopied(false), 2000);
     } catch {
-      // Clipboard blocked
+      const ta = document.createElement('textarea');
+      ta.value = message;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
     }
   };
 
-  const handleDownloadPng = async () => {
-    setDownloading(true);
+  const handlePdf = async () => {
+    setBusyAction('pdf');
+    setFeedback('');
     try {
-      await downloadReceiptPng(sale, payments, profile);
+      const blob = await buildReceiptPdfBlob(sale, payments, profile);
+      const outcome = await shareOrDownloadBlob(
+        blob,
+        `${baseFilename}.pdf`,
+        `Comprobante ${getDisplayBusinessName(profile.businessName)}`,
+        true
+      );
+      if (outcome === 'downloaded') {
+        setFeedback('PDF descargado con éxito.');
+      }
+    } catch {
+      setFeedback('No se pudo generar el PDF. Inténtalo de nuevo.');
     } finally {
-      setDownloading(false);
+      setBusyAction(null);
+    }
+  };
+
+  const handlePng = async () => {
+    setBusyAction('png');
+    setFeedback('');
+    try {
+      const blob = await buildReceiptPngBlob(sale, payments, profile);
+      if (!blob) throw new Error('no blob');
+      const outcome = await shareOrDownloadBlob(
+        blob,
+        `${baseFilename}.png`,
+        `Comprobante ${getDisplayBusinessName(profile.businessName)}`,
+        true
+      );
+      if (outcome === 'downloaded') {
+        setFeedback('Imagen PNG descargada con éxito.');
+      }
+    } catch {
+      setFeedback('No se pudo generar la imagen. Inténtalo de nuevo.');
+    } finally {
+      setBusyAction(null);
     }
   };
 
@@ -281,7 +549,7 @@ export function ReceiptModal({ open, uid, sale, profile, onClose }: ReceiptModal
         </div>
 
         <div className="p-5 max-h-[82vh] overflow-y-auto">
-          {/* Printable clean receipt WITH NEXO STORE logo */}
+          {/* Receipt preview WITH NEXO STORE logo */}
           <div
             id="receipt-printable"
             className="border border-zinc-200 rounded-xl bg-white overflow-hidden text-sm"
@@ -387,24 +655,37 @@ export function ReceiptModal({ open, uid, sale, profile, onClose }: ReceiptModal
             </div>
           </div>
 
+          {feedback && (
+            <p className="mt-3 text-center text-xs font-medium text-emerald-700">{feedback}</p>
+          )}
+
           <div className="mt-5 grid grid-cols-2 gap-2.5">
             <button
               type="button"
-              disabled={downloading}
-              onClick={handleDownloadPng}
+              disabled={busyAction !== null}
+              onClick={handlePdf}
               className="col-span-2 py-2.5 px-4 bg-violet-700 text-white text-sm font-semibold rounded-lg hover:bg-violet-800 disabled:opacity-50 transition-colors flex items-center justify-center gap-2"
             >
+              <FileText className="w-4 h-4" />
+              {busyAction === 'pdf' ? 'Generando PDF...' : 'Compartir / descargar PDF con logo'}
+            </button>
+            <button
+              type="button"
+              disabled={busyAction !== null}
+              onClick={handlePng}
+              className="col-span-2 py-2.5 px-4 bg-zinc-950 text-white text-sm font-semibold rounded-lg hover:bg-zinc-800 disabled:opacity-50 transition-colors flex items-center justify-center gap-2"
+            >
               <Download className="w-4 h-4" />
-              {downloading ? 'Generando imagen...' : 'Descargar comprobante con logo (PNG)'}
+              {busyAction === 'png' ? 'Generando imagen...' : 'Compartir / descargar imagen (PNG)'}
             </button>
             <a
               href={waUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="col-span-2 py-2.5 px-4 bg-zinc-950 text-white text-sm font-semibold rounded-lg hover:bg-zinc-800 transition-colors flex items-center justify-center gap-2"
+              className="py-2 px-3 text-xs font-semibold text-zinc-800 bg-white border border-zinc-300 rounded-lg hover:bg-zinc-50 transition-colors flex items-center justify-center gap-1.5"
             >
               <MessageCircle className="w-4 h-4" />
-              Enviar resumen por WhatsApp
+              Texto WhatsApp
             </a>
             <button
               type="button"
@@ -413,14 +694,6 @@ export function ReceiptModal({ open, uid, sale, profile, onClose }: ReceiptModal
             >
               {copied ? <Check className="w-4 h-4 text-emerald-700" /> : <Copy className="w-4 h-4" />}
               {copied ? 'Copiado' : 'Copiar texto'}
-            </button>
-            <button
-              type="button"
-              onClick={() => window.print()}
-              className="py-2 px-3 text-xs font-semibold text-zinc-800 bg-white border border-zinc-300 rounded-lg hover:bg-zinc-50 transition-colors flex items-center justify-center gap-1.5"
-            >
-              <Printer className="w-4 h-4" />
-              Imprimir / PDF
             </button>
           </div>
         </div>

@@ -352,9 +352,19 @@ export function friendlyAuthError(code: string): string {
       return 'El acceso con correo y contraseña aún no está activado en Firebase Console. Actívalo en Authentication > Sign-in method.';
     case 'auth/popup-closed-by-user':
       return 'Se cerró la ventana antes de completar el inicio de sesión.';
+    case 'auth/popup-blocked':
+      return 'El navegador bloqueó la ventana de Google. Permite las ventanas emergentes en tu navegador e inténtalo de nuevo.';
+    case 'auth/cancelled-popup-request':
+      return 'Se canceló la solicitud de inicio de sesión. Intenta tocar el botón una sola vez.';
+    case 'auth/unauthorized-domain':
+      return 'Este dominio aún no está autorizado en Firebase Console. Agrégalo en Authentication → Settings → Authorized domains.';
+    case 'auth/account-exists-with-different-credential':
+      return 'Ya existe una cuenta con este correo usando otro método de acceso. Inicia sesión con correo y contraseña.';
     case 'auth/network-request-failed':
       return 'No hay conexión con el servidor. Revisa tu internet.';
     default:
-      return 'No se pudo completar la acción. Inténtalo nuevamente.';
+      return code
+        ? `No se pudo completar la acción (${code}). Inténtalo nuevamente.`
+        : 'No se pudo completar la acción. Inténtalo nuevamente.';
   }
 }
